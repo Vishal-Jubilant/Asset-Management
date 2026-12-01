@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import os
+import secrets
 import uuid
 import jwt
 from datetime import datetime, timedelta, timezone
@@ -19,6 +22,7 @@ from mail_service import (
     MailValidationError,
     decode_base64_payload,
     send_bulk_feedback_emails,
+    send_password_reset_otp_email,
 )
 
 # Create tables if not exist
@@ -68,11 +72,18 @@ class VerifySecurityRequest(BaseModel):
     questionId: str
     answer: str
 
+class VerifyResetOtpRequest(BaseModel):
+    loginId: str
+    questionId: str
+    answer: str
+    otp: str
+
 class ResetPasswordRequest(BaseModel):
     loginId: str
     newPassword: str
     questionId: str
     answer: str
+    resetToken: str
 
 class CategoryCreate(BaseModel):
     value: str
@@ -131,6 +142,7 @@ class BulkMailRequest(BaseModel):
     subject: str
     descriptionHtml: str
     sendDate: Optional[str] = None
+    attachments: Optional[List[ExcelFilePayload]] = []
 
 def format_user(user):
     u_dict = {c: getattr(user, c) for c in user.__table__.columns.keys()}
@@ -258,40 +270,241 @@ async def get_security_questions(login_id: str, db: Session = Depends(get_db)):
     questions = [{"id": q["id"], "text": q["text"]} for q in user.securityQuestions]
     return {"questions": questions}
 
-@app.post("/api/auth/verify-security-answer")
-async def verify_security_answer(req: VerifySecurityRequest, db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(
-        (models.User.mailid == req.loginId) | (models.User.empCode == req.loginId)
-    ).first()
-    if not user or not user.securityQuestions:
-        raise HTTPException(status_code=400, detail="Invalid request")
-    if user.status == 'Inactive':
-        raise HTTPException(status_code=403, detail="This account is inactive")
-        
-    for q in user.securityQuestions:
-        if q["id"] == req.questionId:
-            if q["answer"].lower() == req.answer.lower():
-                return {"valid": True}
-    return {"valid": False}
+OTP_EXPIRY_MINUTES = 10
+OTP_EXPIRY_SECONDS = OTP_EXPIRY_MINUTES * 60
+MAX_OTP_ATTEMPTS = 5
 
-@app.post("/api/auth/reset-password")
-async def reset_password(req: ResetPasswordRequest, db: Session = Depends(get_db)):
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _mask_email(email: str) -> str:
+    clean = (email or "").strip()
+    if "@" not in clean:
+        return clean
+    local, domain = clean.split("@", 1)
+    if len(local) <= 1:
+        masked_local = "*"
+    elif len(local) == 2:
+        masked_local = f"{local[0]}*"
+    elif len(local) == 3:
+        masked_local = f"{local}***"
+    else:
+        masked_local = f"{local[:3]}{'*' * min(len(local) - 3, 5)}"
+    return f"{masked_local}@{domain}"
+
+
+def _hash_reset_secret(purpose: str, user_id: int, value: str) -> str:
+    payload = f"{purpose}:{user_id}:{value}".encode("utf-8")
+    return hmac.new(JWT_SECRET.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def _generate_distinct_six_digit_otp(user_id: int, previous_hash: Optional[str] = None) -> str:
+    for _ in range(10):
+        candidate = str(secrets.randbelow(900000) + 100000)
+        if not previous_hash or not hmac.compare_digest(
+            _hash_reset_secret("otp", user_id, candidate),
+            previous_hash,
+        ):
+            return candidate
+    return str(secrets.randbelow(900000) + 100000)
+
+
+def _get_user_and_verify_security_answer(
+    login_id: str,
+    question_id: str,
+    answer: str,
+    db: Session,
+) -> tuple[models.User, bool]:
+    clean_login_id = (login_id or "").strip()
     user = db.query(models.User).filter(
-        (models.User.mailid == req.loginId) | (models.User.empCode == req.loginId)
+        (models.User.mailid == clean_login_id) | (models.User.empCode == clean_login_id)
     ).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if user.status == 'Inactive':
         raise HTTPException(status_code=403, detail="This account is inactive")
+    if not user.securityQuestions:
+        raise HTTPException(status_code=400, detail="Security questions not set up for this account")
+
     answer_is_valid = any(
-        question.get("id") == req.questionId
-        and str(question.get("answer", "")).lower() == req.answer.lower()
+        question.get("id") == question_id
+        and str(question.get("answer", "")).lower() == answer.lower()
         for question in (user.securityQuestions or [])
+    )
+    return user, answer_is_valid
+
+
+async def _issue_and_send_reset_otp(user: models.User, db: Session) -> Dict[str, Any]:
+    otp_record = (
+        db.query(models.PasswordResetOtp)
+        .filter(models.PasswordResetOtp.userId == user.id)
+        .first()
+    )
+    otp_code = _generate_distinct_six_digit_otp(
+        user.id,
+        otp_record.otpHash if otp_record and otp_record.otpHash else None,
+    )
+
+    try:
+        await asyncio.to_thread(
+            send_password_reset_otp_email,
+            user.mailid or "",
+            otp_code,
+            user.name or "",
+            OTP_EXPIRY_MINUTES,
+        )
+    except MailValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except MailConfigError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    now = _utcnow()
+    expires_at = now + timedelta(seconds=OTP_EXPIRY_SECONDS)
+    otp_hash = _hash_reset_secret("otp", user.id, otp_code)
+
+    if otp_record is None:
+        otp_record = models.PasswordResetOtp(
+            userId=user.id,
+            otpHash=otp_hash,
+            resetTokenHash=None,
+            attempts=0,
+            expiresAt=expires_at,
+            resetExpiresAt=None,
+            createdAt=now,
+        )
+        db.add(otp_record)
+    else:
+        otp_record.otpHash = otp_hash
+        otp_record.resetTokenHash = None
+        otp_record.attempts = 0
+        otp_record.expiresAt = expires_at
+        otp_record.resetExpiresAt = None
+        otp_record.createdAt = now
+
+    db.commit()
+    return {
+        "maskedEmail": _mask_email(user.mailid or ""),
+        "expiresInSeconds": OTP_EXPIRY_SECONDS,
+    }
+
+
+@app.post("/api/auth/verify-security-answer")
+async def verify_security_answer(req: VerifySecurityRequest, db: Session = Depends(get_db)):
+    user, answer_is_valid = _get_user_and_verify_security_answer(
+        req.loginId, req.questionId, req.answer, db
+    )
+    if not answer_is_valid:
+        return {"valid": False}
+
+    otp_info = await _issue_and_send_reset_otp(user, db)
+    return {
+        "valid": True,
+        "message": "6-digit OTP sent to your registered email address",
+        **otp_info,
+    }
+
+
+@app.post("/api/auth/resend-reset-otp")
+async def resend_reset_otp(req: VerifySecurityRequest, db: Session = Depends(get_db)):
+    user, answer_is_valid = _get_user_and_verify_security_answer(
+        req.loginId, req.questionId, req.answer, db
     )
     if not answer_is_valid:
         raise HTTPException(status_code=403, detail="Incorrect security question or answer")
-        
+
+    otp_info = await _issue_and_send_reset_otp(user, db)
+    return {
+        "message": "A new 6-digit OTP has been sent to your registered email address",
+        **otp_info,
+    }
+
+
+@app.post("/api/auth/verify-reset-otp")
+async def verify_reset_otp(req: VerifyResetOtpRequest, db: Session = Depends(get_db)):
+    user, answer_is_valid = _get_user_and_verify_security_answer(
+        req.loginId, req.questionId, req.answer, db
+    )
+    if not answer_is_valid:
+        raise HTTPException(status_code=403, detail="Incorrect security question or answer")
+
+    otp_code = (req.otp or "").strip()
+    if len(otp_code) != 6 or not otp_code.isdigit():
+        raise HTTPException(status_code=400, detail="Please enter a valid 6-digit OTP.")
+
+    otp_record = (
+        db.query(models.PasswordResetOtp)
+        .filter(models.PasswordResetOtp.userId == user.id)
+        .first()
+    )
+    if not otp_record or not otp_record.otpHash:
+        raise HTTPException(status_code=400, detail="No active OTP found. Please click Resend OTP.")
+
+    now = _utcnow()
+    if not otp_record.expiresAt or otp_record.expiresAt <= now:
+        raise HTTPException(status_code=400, detail="OTP has expired. Please click Resend OTP.")
+
+    if (otp_record.attempts or 0) >= MAX_OTP_ATTEMPTS:
+        raise HTTPException(status_code=400, detail="Too many invalid OTP attempts. Please click Resend OTP.")
+
+    expected_hash = _hash_reset_secret("otp", user.id, otp_code)
+    if not hmac.compare_digest(otp_record.otpHash, expected_hash):
+        otp_record.attempts = (otp_record.attempts or 0) + 1
+        db.commit()
+        remaining = max(0, MAX_OTP_ATTEMPTS - otp_record.attempts)
+        if remaining == 0:
+            raise HTTPException(status_code=400, detail="Invalid OTP. Too many attempts—please click Resend OTP.")
+        raise HTTPException(status_code=400, detail=f"Invalid OTP. {remaining} attempt(s) remaining.")
+
+    reset_token = secrets.token_urlsafe(32)
+    otp_record.otpHash = ""
+    otp_record.attempts = 0
+    otp_record.resetTokenHash = _hash_reset_secret("reset_token", user.id, reset_token)
+    otp_record.resetExpiresAt = now + timedelta(seconds=OTP_EXPIRY_SECONDS)
+    db.commit()
+
+    return {
+        "valid": True,
+        "message": "OTP verified successfully",
+        "resetToken": reset_token,
+    }
+
+
+@app.post("/api/auth/reset-password")
+async def reset_password(req: ResetPasswordRequest, db: Session = Depends(get_db)):
+    user, answer_is_valid = _get_user_and_verify_security_answer(
+        req.loginId, req.questionId, req.answer, db
+    )
+    if not answer_is_valid:
+        raise HTTPException(status_code=403, detail="Incorrect security question or answer")
+
+    otp_record = (
+        db.query(models.PasswordResetOtp)
+        .filter(models.PasswordResetOtp.userId == user.id)
+        .first()
+    )
+    now = _utcnow()
+    clean_reset_token = (req.resetToken or "").strip()
+    token_valid = (
+        otp_record is not None
+        and bool(otp_record.resetTokenHash)
+        and bool(otp_record.resetExpiresAt)
+        and otp_record.resetExpiresAt > now
+        and bool(clean_reset_token)
+        and hmac.compare_digest(
+            otp_record.resetTokenHash,
+            _hash_reset_secret("reset_token", user.id, clean_reset_token),
+        )
+    )
+    if not token_valid:
+        raise HTTPException(status_code=403, detail="OTP verification required or expired. Please verify OTP again.")
+
+    if len(req.newPassword or "") < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+
     user.password = req.newPassword
+    db.delete(otp_record)
     db.add(user)
     db.commit()
     return {"message": "Password reset successfully"}
@@ -440,8 +653,9 @@ async def delete_user(user_id: int, authorization: str = Header(None), db: Sessi
         if r == 'admin' or code == 'admin' or mail == 'admin@system.local' or name == 'administrator':
             raise HTTPException(status_code=403, detail="Admin account cannot be deleted")
             
-        # Delete dependent asset requests to avoid Foreign Key constraint violation
+        # Delete dependent asset requests and OTP records to avoid Foreign Key constraint violation
         db.query(models.AssetRequest).filter(models.AssetRequest.requestedBy == user_id).delete()
+        db.query(models.PasswordResetOtp).filter(models.PasswordResetOtp.userId == user_id).delete()
         
         db.delete(user)
         db.commit()
@@ -1819,6 +2033,14 @@ async def send_bulk_mail(
 
     try:
         excel_bytes = decode_base64_payload(payload.excelFile.data)
+        decoded_attachments = [
+            {
+                "filename": att.name,
+                "content_type": att.type or "",
+                "bytes": decode_base64_payload(att.data),
+            }
+            for att in (payload.attachments or [])
+        ]
         return await asyncio.to_thread(
             send_bulk_feedback_emails,
             excel_bytes=excel_bytes,
@@ -1826,6 +2048,7 @@ async def send_bulk_mail(
             subject=payload.subject,
             description_html=payload.descriptionHtml,
             send_date=payload.sendDate,
+            extra_attachments=decoded_attachments,
         )
     except MailValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

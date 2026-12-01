@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, JSON, ForeignKey
+from sqlalchemy import Column, Integer, String, Boolean, JSON, ForeignKey, DateTime
 from database import Base
 
 class User(Base):
@@ -57,3 +57,15 @@ class AssetRequest(Base):
     currentStep = Column(Integer, default=1)
     createdAt = Column(String)
     updatedAt = Column(String)
+
+
+class PasswordResetOtp(Base):
+    __tablename__ = "password_reset_otps"
+    id = Column(Integer, primary_key=True, index=True)
+    userId = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
+    otpHash = Column(String, default="")
+    resetTokenHash = Column(String, nullable=True)
+    attempts = Column(Integer, default=0)
+    expiresAt = Column(DateTime)
+    resetExpiresAt = Column(DateTime, nullable=True)
+    createdAt = Column(DateTime)

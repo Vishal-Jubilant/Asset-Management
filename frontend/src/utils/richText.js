@@ -6,8 +6,18 @@
 const ALLOWED_TAGS = new Set([
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col',
   'div', 'p', 'br', 'span', 'b', 'strong', 'i', 'em', 'u', 's', 'strike',
-  'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'font', 'img'
+  'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'font', 'img', 'a'
 ]);
+
+const FONT_SIZE_MAP = {
+  '1': '11px',
+  '2': '12px',
+  '3': '14px',
+  '4': '16px',
+  '5': '18px',
+  '6': '22px',
+  '7': '26px',
+};
 
 const STRIP_COMPLETELY_TAGS = new Set([
   'script', 'style', 'iframe', 'object', 'embed', 'link', 'meta',
@@ -17,7 +27,7 @@ const STRIP_COMPLETELY_TAGS = new Set([
 
 export const isHtmlContent = (str) => {
   if (!str || typeof str !== 'string') return false;
-  return /<\s*(table|div|p|br|span|b|strong|i|em|u|ul|ol|li|h[1-4]|font|tr|td|th|img)\b[^>]*>/i.test(str);
+  return /<\s*(table|div|p|br|span|b|strong|i|em|u|s|strike|ul|ol|li|h[1-4]|font|tr|td|th|img|a)\b[^>]*>/i.test(str);
 };
 
 export const escapeHtml = (str) => {
@@ -230,10 +240,26 @@ const buildSafeStyle = (decls, tagName) => {
       safe['font-style'] = fs;
     }
   }
-  if (decls['text-decoration']) {
-    const td = decls['text-decoration'].replace(/!important/gi, '').trim().toLowerCase();
-    if (/^(underline|line-through|none)$/.test(td)) {
-      safe['text-decoration'] = td;
+  if (decls['font-size']) {
+    const rawSize = decls['font-size'].replace(/!important/gi, '').trim().toLowerCase();
+    const pxMatch = rawSize.match(/^(\d{1,2}(?:\.\d+)?)px$/);
+    if (pxMatch) {
+      const pxVal = Number(pxMatch[1]);
+      if (pxVal >= 10 && pxVal <= 36) {
+        safe['font-size'] = `${pxVal}px`;
+      }
+    }
+  }
+  const rawDecoration = decls['text-decoration'] || decls['text-decoration-line'];
+  if (rawDecoration) {
+    const tokens = rawDecoration
+      .replace(/!important/gi, '')
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => ['underline', 'line-through', 'none'].includes(t));
+    if (tokens.length > 0) {
+      safe['text-decoration'] = Array.from(new Set(tokens)).join(' ');
     }
   }
   if (decls['text-align']) {
@@ -350,6 +376,10 @@ export const sanitizeRichHtml = (html) => {
     if (htmlBg) mergedDecls['background-color'] = htmlBg;
     const htmlColor = el.getAttribute('color');
     if (htmlColor) mergedDecls['color'] = htmlColor;
+    const htmlSize = el.getAttribute('size');
+    if (tag === 'font' && htmlSize && FONT_SIZE_MAP[htmlSize.trim()]) {
+      mergedDecls['font-size'] = FONT_SIZE_MAP[htmlSize.trim()];
+    }
     const htmlAlign = el.getAttribute('align');
     if (htmlAlign) mergedDecls['text-align'] = htmlAlign;
 
@@ -371,9 +401,29 @@ export const sanitizeRichHtml = (html) => {
     const rowspan = targetEl.getAttribute('rowspan');
     const imgSrc = targetEl.getAttribute('src');
     const imgAlt = targetEl.getAttribute('alt');
+    const linkHref = targetEl.getAttribute('href');
 
     // Strip ALL existing attributes to ensure zero event handlers / Excel noise
     Array.from(targetEl.attributes).forEach((attr) => targetEl.removeAttribute(attr.name));
+
+    if (effectiveTag === 'a') {
+      const trimmedHref = (linkHref || '').trim();
+      const isSafeHref = /^(https?:\/\/|mailto:)/i.test(trimmedHref);
+      if (isSafeHref) {
+        targetEl.setAttribute('href', trimmedHref);
+        targetEl.setAttribute('target', '_blank');
+        targetEl.setAttribute('rel', 'noopener noreferrer');
+        mergedDecls['color'] = mergedDecls['color'] || '#2563eb';
+        mergedDecls['text-decoration'] = mergedDecls['text-decoration'] || 'underline';
+      } else {
+        const parent = targetEl.parentNode;
+        if (parent) {
+          while (targetEl.firstChild) parent.insertBefore(targetEl.firstChild, targetEl);
+          parent.removeChild(targetEl);
+        }
+        return;
+      }
+    }
 
     if (effectiveTag === 'img') {
       const trimmedSrc = (imgSrc || '').trim();

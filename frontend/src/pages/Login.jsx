@@ -1,6 +1,6 @@
-import React, { useState, useContext } from 'react';
+import React, { useState, useContext, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Lock, Eye, EyeOff, ArrowRight, Loader2, ShieldCheck, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { User, Lock, Eye, EyeOff, ArrowRight, Loader2, ShieldCheck, AlertCircle, CheckCircle2, Mail, Clock, RotateCcw } from 'lucide-react';
 import { AppContext } from '../context/AppContext';
 import CustomSelect from '../components/CustomSelect';
 import api from '../utils/api';
@@ -37,6 +37,47 @@ const Login = () => {
   
   const [selectedQuestion, setSelectedQuestion] = useState('place');
   const [securityAnswer, setSecurityAnswer] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpExpiresAt, setOtpExpiresAt] = useState(null);
+  const [otpSecondsLeft, setOtpSecondsLeft] = useState(0);
+  const [maskedOtpEmail, setMaskedOtpEmail] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [isResendingOtp, setIsResendingOtp] = useState(false);
+
+  useEffect(() => {
+    if (step !== 'forgot_password_otp' || !otpExpiresAt) {
+      return undefined;
+    }
+
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((otpExpiresAt - Date.now()) / 1000));
+      setOtpSecondsLeft(remaining);
+    };
+
+    updateCountdown();
+    const intervalId = setInterval(updateCountdown, 1000);
+    return () => clearInterval(intervalId);
+  }, [step, otpExpiresAt]);
+
+  const formatCountdown = (totalSeconds) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const resetForgotPasswordState = () => {
+    setError('');
+    setSuccessMsg('');
+    setSecurityAnswer('');
+    setOtpCode('');
+    setOtpExpiresAt(null);
+    setOtpSecondsLeft(0);
+    setMaskedOtpEmail('');
+    setResetToken('');
+    setIsResendingOtp(false);
+    setNewPassword('');
+    setConfirmPassword('');
+  };
 
   const routeUser = (role) => {
     navigate('/app');
@@ -139,6 +180,7 @@ const Login = () => {
     e.preventDefault();
     setIsLoading(true);
     setError('');
+    setSuccessMsg('');
     
     try {
       const res = await api.post('/auth/verify-security-answer', {
@@ -148,15 +190,99 @@ const Login = () => {
       });
       
       if (res.data.valid) {
-        setStep('reset_password');
-        setNewPassword(''); setConfirmPassword('');
+        const expiresIn = res.data.expiresInSeconds || 600;
+        const masked = res.data.maskedEmail || '';
+        setMaskedOtpEmail(masked);
+        setOtpCode('');
+        setResetToken('');
+        setOtpExpiresAt(Date.now() + expiresIn * 1000);
+        setOtpSecondsLeft(expiresIn);
+        setSuccessMsg(
+          masked
+            ? `A 6-digit OTP has been sent to ${masked}`
+            : 'A 6-digit OTP has been sent to your registered email'
+        );
+        setStep('forgot_password_otp');
       } else {
         setError('Incorrect security question or answer');
       }
     } catch (err) {
-      setError('An error occurred during verification.');
+      setError(err.response?.data?.detail || 'An error occurred during verification.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleVerifyResetOtp = async (e) => {
+    e.preventDefault();
+    if (otpSecondsLeft <= 0) {
+      setError('OTP has expired. Please click Resend OTP to get a new code.');
+      return;
+    }
+
+    const cleanedOtp = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanedOtp.length !== 6) {
+      setError('Please enter the 6-digit OTP sent to your email.');
+      return;
+    }
+
+    setIsLoading(true);
+    setError('');
+    setSuccessMsg('');
+
+    try {
+      const res = await api.post('/auth/verify-reset-otp', {
+        loginId: loginId,
+        questionId: selectedQuestion,
+        answer: securityAnswer,
+        otp: cleanedOtp
+      });
+
+      if (res.data.valid && res.data.resetToken) {
+        setResetToken(res.data.resetToken);
+        setOtpExpiresAt(null);
+        setOtpSecondsLeft(0);
+        setNewPassword('');
+        setConfirmPassword('');
+        setStep('reset_password');
+      } else {
+        setError('Invalid OTP. Please try again.');
+      }
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Invalid or expired OTP. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleResendResetOtp = async () => {
+    setIsResendingOtp(true);
+    setError('');
+    setSuccessMsg('');
+
+    try {
+      const res = await api.post('/auth/resend-reset-otp', {
+        loginId: loginId,
+        questionId: selectedQuestion,
+        answer: securityAnswer
+      });
+
+      const expiresIn = res.data.expiresInSeconds || 600;
+      const masked = res.data.maskedEmail || maskedOtpEmail;
+      setMaskedOtpEmail(masked);
+      setOtpCode('');
+      setResetToken('');
+      setOtpExpiresAt(Date.now() + expiresIn * 1000);
+      setOtpSecondsLeft(expiresIn);
+      setSuccessMsg(
+        masked
+          ? `A new 6-digit OTP has been sent to ${masked}`
+          : 'A new 6-digit OTP has been sent to your registered email'
+      );
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Failed to resend OTP. Please try again.');
+    } finally {
+      setIsResendingOtp(false);
     }
   };
 
@@ -175,14 +301,16 @@ const Login = () => {
         loginId: loginId,
         newPassword: newPassword,
         questionId: selectedQuestion,
-        answer: securityAnswer
+        answer: securityAnswer,
+        resetToken: resetToken
       });
       
+      resetForgotPasswordState();
       setStep('login');
       setSuccessMsg('Password reset successfully. Please login.');
       setPassword('');
-    } catch (error) {
-      setError('Failed to reset password. Try again.');
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Failed to reset password. Try again.');
     } finally {
       setIsLoading(false);
     }
@@ -206,7 +334,7 @@ const Login = () => {
             {step === 'setup' ? 'Account Setup' : step === 'setup_success' ? 'Setup Complete!' : step.startsWith('forgot') || step === 'reset_password' ? 'Password Reset' : 'Welcome Back'}
           </h1>
           <p className="text-slate-500">
-            {step === 'setup' ? 'Please complete your security profile' : step === 'setup_success' ? 'Your account is ready to use' : step === 'forgot_password_id' ? 'Enter your email or emp code' : step === 'forgot_password_qa' ? 'Answer your security questions' : step === 'reset_password' ? 'Set your new password' : 'Sign in to Ardent Capital to continue'}
+            {step === 'setup' ? 'Please complete your security profile' : step === 'setup_success' ? 'Your account is ready to use' : step === 'forgot_password_id' ? 'Enter your email or emp code' : step === 'forgot_password_qa' ? 'Answer your security questions' : step === 'forgot_password_otp' ? 'Verify the 6-digit OTP sent to your email' : step === 'reset_password' ? 'Set your new password' : 'Sign in to Ardent Capital to continue'}
           </p>
         </div>
 
@@ -247,7 +375,7 @@ const Login = () => {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-slate-700 block text-left">Password</label>
-                <button type="button" onClick={() => { setStep('forgot_password_id'); setError(''); setSuccessMsg(''); setLoginId(''); }} className="text-xs font-medium text-brand-600 hover:text-brand-500">Forgot Password?</button>
+                <button type="button" onClick={() => { resetForgotPasswordState(); setStep('forgot_password_id'); setLoginId(''); }} className="text-xs font-medium text-brand-600 hover:text-brand-500">Forgot Password?</button>
               </div>
               <div className="relative group">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -372,11 +500,11 @@ const Login = () => {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-medium py-2.5 px-4 rounded-xl transition-all active:scale-[0.98] disabled:opacity-70 disabled:cursor-not-allowed mt-2 shadow-lg shadow-slate-900/20 hover:shadow-xl hover:shadow-slate-900/30"
+              className="w-full flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-500 text-white font-medium py-2.5 px-4 rounded-xl transition-all active:scale-[0.98] disabled:opacity-70 disabled:cursor-not-allowed mt-2 shadow-lg shadow-brand-500/20"
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <>Next <ArrowRight className="w-4 h-4" /></>}
             </button>
-            <button type="button" onClick={() => { setStep('login'); setError(''); setSuccessMsg(''); }} className="w-full text-sm text-slate-500 hover:text-slate-700 transition-colors mt-4">
+            <button type="button" onClick={() => { resetForgotPasswordState(); setStep('login'); }} className="w-full text-sm text-slate-500 hover:text-slate-700 transition-colors mt-4">
               Back to login
             </button>
           </form>
@@ -411,9 +539,86 @@ const Login = () => {
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <>Next <ArrowRight className="w-4 h-4" /></>}
             </button>
-            <button type="button" onClick={() => { setStep('login'); setError(''); setSuccessMsg(''); }} className="w-full text-sm text-slate-500 hover:text-slate-700 transition-colors mt-4">
+            <button type="button" onClick={() => { resetForgotPasswordState(); setStep('login'); }} className="w-full text-sm text-slate-500 hover:text-slate-700 transition-colors mt-4">
               Back to login
             </button>
+          </form>
+        ) : step === 'forgot_password_otp' ? (
+          <form onSubmit={handleVerifyResetOtp} className="space-y-5 animate-fade-in">
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+              <div className="flex items-center gap-2 text-slate-600 min-w-0">
+                <Mail className="w-4 h-4 text-brand-500 shrink-0" />
+                <span className="truncate font-medium">{maskedOtpEmail || 'Registered email'}</span>
+              </div>
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-semibold tabular-nums shrink-0 ${
+                  otpSecondsLeft <= 0
+                    ? 'bg-red-50 text-red-600 border border-red-200'
+                    : otpSecondsLeft <= 60
+                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                      : 'bg-brand-50 text-brand-700 border border-brand-200'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{otpSecondsLeft > 0 ? `${formatCountdown(otpSecondsLeft)}` : 'Expired'}</span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium text-slate-700 block text-left">Enter 6-Digit OTP</label>
+                <span className="text-xs text-slate-400">
+                  {otpSecondsLeft > 0 ? 'Valid for 10 mins' : 'Code expired'}
+                </span>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                required
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 text-center text-xl font-bold font-mono tracking-[0.5em] text-slate-800 transition-all"
+                placeholder="••••••"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoading || isResendingOtp || otpSecondsLeft <= 0 || otpCode.length !== 6}
+              className="w-full flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-500 text-white font-medium py-2.5 px-4 rounded-xl transition-all active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed shadow-lg shadow-brand-500/20"
+            >
+              {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <>Verify OTP <ArrowRight className="w-4 h-4" /></>}
+            </button>
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={handleResendResetOtp}
+                disabled={isLoading || isResendingOtp}
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-600 hover:text-brand-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                {isResendingOtp ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Sending OTP...
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="w-4 h-4" />
+                    Resend OTP
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => { resetForgotPasswordState(); setStep('login'); }}
+                className="text-sm text-slate-500 hover:text-slate-700 transition-colors"
+              >
+                Back to login
+              </button>
+            </div>
           </form>
         ) : step === 'reset_password' ? (
           <form onSubmit={handleResetPassword} className="space-y-5 animate-fade-in max-h-[60vh] overflow-y-auto px-1 pb-4">
@@ -439,7 +644,7 @@ const Login = () => {
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <>Reset Password <ArrowRight className="w-4 h-4" /></>}
             </button>
-            <button type="button" onClick={() => { setStep('login'); setError(''); setSuccessMsg(''); }} className="w-full text-sm text-slate-500 hover:text-slate-700 transition-colors mt-4">
+            <button type="button" onClick={() => { resetForgotPasswordState(); setStep('login'); }} className="w-full text-sm text-slate-500 hover:text-slate-700 transition-colors mt-4">
               Back to login
             </button>
           </form>
