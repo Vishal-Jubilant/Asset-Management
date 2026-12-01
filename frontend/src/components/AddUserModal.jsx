@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { X, UserPlus, Eye, EyeOff } from 'lucide-react';
+import { X, UserPlus, Eye, EyeOff, Mail } from 'lucide-react';
 import Button from './Button';
 import CustomSelect from './CustomSelect';
 import { AppContext } from '../context/AppContext';
@@ -18,7 +18,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
     role: '',
     departmentRole: '',
     password: '',
-    status: 'Active'
+    status: 'Active',
+    mailAccess: false
   });
 
   useEffect(() => {
@@ -45,7 +46,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
         role: existingRole,
         departmentRole: existingRole,
         password: editingUser.password || '',
-        status: editingUser.status || 'Active'
+        status: editingUser.status || 'Active',
+        mailAccess: Boolean(editingUser.mailAccess)
       });
     } else {
       setFormData({
@@ -57,7 +59,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
         role: '',
         departmentRole: '',
         password: '',
-        status: 'Active'
+        status: 'Active',
+        mailAccess: false
       });
     }
   }, [editingUser, isOpen]);
@@ -79,14 +82,14 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
   const handleSubmit = (e) => {
     e.preventDefault();
     setErrorMsg('');
-    
-    const isDuplicateEmail = users.some(u => 
-      u.mailid.toLowerCase() === formData.mailid.toLowerCase() && 
+
+    const isDuplicateEmail = users.some(u =>
+      u.mailid.toLowerCase() === formData.mailid.toLowerCase() &&
       (!editingUser || u.id !== editingUser.id)
     );
-    
-    const isDuplicateEmpCode = users.some(u => 
-      u.empCode.toLowerCase() === formData.empCode.toLowerCase() && 
+
+    const isDuplicateEmpCode = users.some(u =>
+      u.empCode.toLowerCase() === formData.empCode.toLowerCase() &&
       (!editingUser || u.id !== editingUser.id)
     );
 
@@ -126,7 +129,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
       role: '',
       departmentRole: '',
       password: '',
-      status: 'Active'
+      status: 'Active',
+      mailAccess: false
     });
     onClose();
   };
@@ -200,22 +204,22 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
               </p>
             </div>
           </div>
-          <button 
+          <button
             onClick={onClose}
             className="absolute top-5 right-5 p-1.5 text-slate-500 hover:text-slate-700 hover:bg-slate-200 rounded-full transition-colors"
           >
             <X size={20} />
           </button>
         </div>
-        
+
         {/* Form Body */}
         <div className="overflow-y-auto flex-1 p-6 bg-white">
           <form id="add-user-form" onSubmit={handleSubmit} className="bg-slate-50/60 border border-slate-200/75 rounded-2xl p-5 shadow-sm">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Username <span className="text-red-500">*</span></label>
-                <input 
-                  type="text" 
+                <input
+                  type="text"
                   name="username"
                   required
                   value={formData.username}
@@ -226,8 +230,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Email ID <span className="text-red-500">*</span></label>
-                <input 
-                  type="email" 
+                <input
+                  type="email"
                   name="mailid"
                   required
                   value={formData.mailid}
@@ -238,8 +242,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Emp Code <span className="text-red-500">*</span></label>
-                <input 
-                  type="text" 
+                <input
+                  type="text"
                   name="empCode"
                   required
                   value={formData.empCode}
@@ -250,8 +254,8 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Mobile <span className="text-slate-400 font-normal">(Optional)</span></label>
-                <input 
-                  type="tel" 
+                <input
+                  type="tel"
                   name="mobile"
                   value={formData.mobile}
                   onChange={handleChange}
@@ -285,7 +289,7 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
                   required={true}
                 />
               </div>
-              {/* Row 4: Status */}
+              {/* Row 4: Status + Mail */}
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Status <span className="text-red-500">*</span></label>
                 <CustomSelect
@@ -297,11 +301,51 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
                   required={true}
                 />
               </div>
+              <div className="space-y-1.5">
+                <span className="text-sm font-medium text-slate-700 block">Mail</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(formData.mailAccess)}
+                  onClick={() =>
+                    setFormData(prev => ({ ...prev, mailAccess: !prev.mailAccess }))
+                  }
+                  className="w-full h-[46px] px-3 rounded-xl border border-slate-200 hover:border-slate-300 bg-white flex items-center justify-between gap-2.5 shadow-sm transition-colors cursor-pointer focus:outline-none"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors ${formData.mailAccess
+                        ? 'bg-brand-100 text-brand-700'
+                        : 'bg-slate-100 text-slate-400'
+                        }`}
+                    >
+                      <Mail size={14} />
+                    </span>
+                    <span
+                      className={`text-[13px] truncate transition-colors ${formData.mailAccess
+                        ? 'font-semibold text-brand-800'
+                        : 'font-medium text-slate-500'
+                        }`}
+                    >
+                      {formData.mailAccess ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </span>
+                  <span
+                    className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors duration-200 ${formData.mailAccess ? 'bg-brand-600' : 'bg-slate-200'
+                      }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${formData.mailAccess ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                    />
+                  </span>
+                </button>
+              </div>
 
               <div className="space-y-1.5 md:col-span-2">
                 <label className="text-sm font-medium text-slate-700">Password <span className="text-red-500">*</span></label>
                 <div className="relative group">
-                  <input 
+                  <input
                     type={showPassword ? "text" : "password"}
                     name="password"
                     required
@@ -333,18 +377,18 @@ const AddUserModal = ({ isOpen, onClose, onAdd, roles = ['admin', 'md', 'manager
           )}
           <div className="flex justify-end gap-3">
             <button
-               type="button"
-               onClick={onClose}
-               className="px-4 py-2 text-[13px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 hover:text-slate-900 rounded-lg shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-slate-200"
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-[13px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 hover:text-slate-900 rounded-lg shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-slate-200"
             >
-               Cancel
+              Cancel
             </button>
             <button
-               form="add-user-form" 
-               type="submit" 
-               className="px-5 py-2 text-[13px] font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+              form="add-user-form"
+              type="submit"
+              className="px-5 py-2 text-[13px] font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-brand-500/20"
             >
-               {editingUser ? 'Save Changes' : 'Add User'}
+              {editingUser ? 'Save Changes' : 'Add User'}
             </button>
           </div>
         </div>

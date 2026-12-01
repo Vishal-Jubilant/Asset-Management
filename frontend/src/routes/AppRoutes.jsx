@@ -12,6 +12,7 @@ const NewRequest = lazy(() => import('../pages/NewRequest'));
 const MyRequests = lazy(() => import('../pages/MyRequests'));
 const Admin = lazy(() => import('../pages/user'));
 const Settings = lazy(() => import('../pages/Settings'));
+const Mail = lazy(() => import('../pages/Mail'));
 
 const AppRoutes = () => {
   const { currentUser, isInitializing } = useContext(AppContext);
@@ -25,6 +26,9 @@ const AppRoutes = () => {
         <Route index element={<Dashboard />} />
         <Route path="new-request" element={<NewRequest />} />
         <Route path="my-requests" element={<MyRequests />} />
+        {(isInitializing || Boolean(currentUser?.mailAccess)) && (
+          <Route path="mail" element={<Mail />} />
+        )}
         {(isInitializing || currentUser?.role?.toLowerCase() === 'admin') && (
           <>
             <Route path="admin" element={<Admin />} />

@@ -14,6 +14,7 @@ class User(Base):
     password = Column(String)
     status = Column(String)
     firstLogin = Column(Boolean, default=True)
+    mailAccess = Column(Boolean, default=False)
     reportingTo = Column(String, nullable=True)
     reportingRole = Column(String, nullable=True)
     securityQuestions = Column(JSON, nullable=True)

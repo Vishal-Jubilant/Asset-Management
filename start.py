@@ -371,7 +371,8 @@ def main():
                 password=admin_password,
                 role="Admin",
                 status="Active",
-                firstLogin=False
+                firstLogin=False,
+                mailAccess=True
             )
             db.add(new_admin)
             db.commit()

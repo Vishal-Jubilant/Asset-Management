@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { AppContext } from '../context/AppContext';
-import { LayoutDashboard, FilePlus, List, LogOut, Settings, Users } from 'lucide-react';
+import { LayoutDashboard, FilePlus, List, LogOut, Mail, Settings, Users } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const SidebarContext = createContext(null);
@@ -74,6 +74,10 @@ const SidebarContent = ({ isCollapsed, setIsCollapsed, isHovered, setIsHovered, 
   if (user?.role?.toLowerCase() === 'admin') {
     links.push({ label: 'Users', path: '/app/admin', icon: <Users size={21} /> });
     links.push({ label: 'Settings', path: '/app/settings', icon: <Settings size={21} /> });
+  }
+
+  if (user?.mailAccess) {
+    links.push({ label: 'Mail', path: '/app/mail', icon: <Mail size={21} /> });
   }
 
   return (

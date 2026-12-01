@@ -202,6 +202,7 @@ const Admin = () => {
                 reportingRole: data.reportingRole, 
                 reportingTo: data.reportingTo, 
                 status: data.status, 
+                mailAccess: Boolean(data.mailAccess),
                 password: data.password, 
                 department: data.department || '', 
                 departmentRole: data.role || data.departmentRole || 'User' 
@@ -222,6 +223,7 @@ const Admin = () => {
                 reportingRole: data.reportingRole, 
                 reportingTo: data.reportingTo, 
                 status: data.status, 
+                mailAccess: Boolean(data.mailAccess),
                 password: data.password || 'password123', 
                 department: data.department || '', 
                 departmentRole: data.role || data.departmentRole || 'User' 

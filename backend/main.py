@@ -7,16 +7,42 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Optional, Any, Dict, Literal, Union
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import desc, inspect, text
 from sqlalchemy.orm.attributes import flag_modified
 
 import models
 import asyncio
 from database import engine, get_db, SessionLocal
 from pdf_generator import build_request_pdf
+from mail_service import (
+    MailConfigError,
+    MailValidationError,
+    decode_base64_payload,
+    send_bulk_feedback_emails,
+)
 
 # Create tables if not exist
 models.Base.metadata.create_all(bind=engine)
+
+
+def ensure_user_mail_access_column():
+    inspector = inspect(engine)
+    user_cols = {col["name"].lower() for col in inspector.get_columns("users")}
+    if "mailaccess" not in user_cols:
+        with engine.begin() as conn:
+            conn.execute(text('ALTER TABLE "users" ADD COLUMN "mailAccess" BOOLEAN'))
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                'UPDATE "users" SET "mailAccess" = CASE '
+                "WHEN lower(COALESCE(role, '')) = 'admin' THEN TRUE "
+                'ELSE FALSE END '
+                'WHERE "mailAccess" IS NULL'
+            )
+        )
+
+
+ensure_user_mail_access_column()
 
 app = FastAPI()
 
@@ -67,6 +93,7 @@ class UserCreate(BaseModel):
     department: str
     departmentRole: Optional[str] = None
     status: str
+    mailAccess: Optional[bool] = False
     reportingTo: Optional[Union[str, List[str]]] = None
     reportingRole: Optional[str] = None
     password: Optional[str] = "password123"
@@ -94,6 +121,17 @@ class ActionRequest(BaseModel):
 class ReturnReplyRequest(BaseModel):
     returnReply: str
 
+class ExcelFilePayload(BaseModel):
+    name: str
+    type: Optional[str] = ""
+    data: str
+
+class BulkMailRequest(BaseModel):
+    excelFile: ExcelFilePayload
+    subject: str
+    descriptionHtml: str
+    sendDate: Optional[str] = None
+
 def format_user(user):
     u_dict = {c: getattr(user, c) for c in user.__table__.columns.keys()}
     rep = u_dict.get("reportingTo")
@@ -111,6 +149,7 @@ def format_user(user):
     else:
         u_dict["departmentTitle"] = ""
 
+    u_dict["mailAccess"] = bool(u_dict.get("mailAccess"))
     return u_dict
 
 # JWT Configuration
@@ -311,6 +350,7 @@ async def create_user(req: UserCreate, authorization: str = Header(None), db: Se
         department=dept,
         departmentRole=role_val,
         status=req.status,
+        mailAccess=bool(req.mailAccess),
         reportingTo=rep_to,
         reportingRole=req.reportingRole,
         password=req.password
@@ -371,6 +411,8 @@ async def update_user(user_id: int, req: UserCreate, authorization: str = Header
             role_val = 'User'
         user.role = role_val
         user.departmentRole = role_val
+        if req.mailAccess is not None:
+            user.mailAccess = bool(req.mailAccess)
         
     user.status = req.status
     user.reportingTo = rep_to
@@ -1760,6 +1802,35 @@ async def delete_asset_request(request_id: str, authorization: str = Header(None
         db.delete(r)
         db.commit()
     return {"message": "Deleted successfully"}
+
+@app.post("/api/mail/send")
+async def send_bulk_mail(
+    payload: BulkMailRequest,
+    authorization: str = Header(None),
+    db: Session = Depends(get_db),
+):
+    caller = get_caller(authorization, db)
+    if not bool(getattr(caller, "mailAccess", False)):
+        raise HTTPException(status_code=403, detail="Mail access is not enabled for your account.")
+    if not payload.subject or not payload.subject.strip():
+        raise HTTPException(status_code=400, detail="Subject is required.")
+    if not payload.descriptionHtml or not payload.descriptionHtml.strip():
+        raise HTTPException(status_code=400, detail="Description is required.")
+
+    try:
+        excel_bytes = decode_base64_payload(payload.excelFile.data)
+        return await asyncio.to_thread(
+            send_bulk_feedback_emails,
+            excel_bytes=excel_bytes,
+            excel_filename=payload.excelFile.name,
+            subject=payload.subject,
+            description_html=payload.descriptionHtml,
+            send_date=payload.sendDate,
+        )
+    except MailValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except MailConfigError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 if __name__ == "__main__":
     import uvicorn
